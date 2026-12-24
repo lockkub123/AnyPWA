@@ -1,0 +1,74 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Custom Bundle Identifier (optional, default: com.anypwa.app)"
+        required: false
+        default: "com.anypwa.app"
+        type: string
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Apply custom Bundle ID if provided
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_id != '' }}
+        run: |
+          BUNDLE_ID="${{ inputs.bundle_id }}"
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER: com.anypwa.app/PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}/g" project.yml
+          echo "Using Bundle Identifier: ${BUNDLE_ID}"
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive unsigned iOS app
+        run: |
+          xcodebuild archive \
+            -project AnyPWA.xcodeproj \
+            -scheme AnyPWA \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/AnyPWA.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="$RUNNER_TEMP/AnyPWA.xcarchive/Products/Applications/AnyPWA.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built app not found at $APP_PATH"
+            ls -la "$RUNNER_TEMP/AnyPWA.xcarchive/Products/Applications/" || true
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/AnyPWA.app"
+          cd "$RUNNER_TEMP"
+          zip -qry "$GITHUB_WORKSPACE/output-AnyPWA-unsigned.ipa" Payload
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          mv "$GITHUB_WORKSPACE/output-AnyPWA-unsigned.ipa" "$GITHUB_WORKSPACE/output/AnyPWA-unsigned.ipa"
+          ls -lh "$GITHUB_WORKSPACE/output/AnyPWA-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyPWA-unsigned-ipa
+          path: output/AnyPWA-unsigned.ipa
+          retention-days: 90

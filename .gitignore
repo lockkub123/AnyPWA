@@ -1,0 +1,10 @@
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+build/
+output/
+.DS_Store
+*.ipa
+*.xcarchive
+*.xcuserstate
+xcuserdata/
