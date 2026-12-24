@@ -14,6 +14,7 @@ final class AdBlockEngine {
     var customWhitelistedDomains: [String] = []
     var isUpdating = false
     var statusMessage: String?
+    var rulesVersion: Int = 0
 
     private var compiledCache: [String: WKContentRuleList] = [:]
     private let cacheDir: URL
@@ -77,19 +78,27 @@ final class AdBlockEngine {
         }
     }
 
-    func prepareOnLaunch(autoUpdateRemote: Bool) async {
+    func prepareLocalRules() async {
         await compileBuiltInRules()
         await loadCachedRemoteRules()
         await compileCustomDomainRules()
+    }
+
+    func refreshRemoteListsIfStale() async {
+        let shouldRefresh = filterLists.contains { list in
+            guard !list.isBuiltIn && list.isEnabled else { return false }
+            guard let last = list.lastUpdated else { return true }
+            return Date().timeIntervalSince(last) > 60 * 60 * 24
+        }
+        if shouldRefresh {
+            await updateAllEnabledLists()
+        }
+    }
+
+    func prepareOnLaunch(autoUpdateRemote: Bool) async {
+        await prepareLocalRules()
         if autoUpdateRemote {
-            let shouldRefresh = filterLists.contains { list in
-                guard !list.isBuiltIn && list.isEnabled else { return false }
-                guard let last = list.lastUpdated else { return true }
-                return Date().timeIntervalSince(last) > 60 * 60 * 24
-            }
-            if shouldRefresh {
-                await updateAllEnabledLists()
-            }
+            await refreshRemoteListsIfStale()
         }
     }
 
@@ -239,6 +248,7 @@ final class AdBlockEngine {
         let count = (try? JSONSerialization.jsonObject(with: data) as? [[String: Any]])?.count ?? 0
         if let compiled = await compile(identifier: id, encodedRules: jsonText) {
             compiledCache[id] = compiled
+            rulesVersion += 1
             if let idx = filterLists.firstIndex(where: { $0.id == id }) {
                 filterLists[idx].ruleCount = count
                 filterLists[idx].lastUpdated = filterLists[idx].lastUpdated ?? Date()
@@ -281,8 +291,16 @@ final class AdBlockEngine {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
-                  let parsed = FilterListParser.convertToWebKitJSON(rawText),
+                  let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                return false
+            }
+
+            // Offload heavy filter list parsing to a background thread to keep UI smooth
+            let parsed = await Task.detached(priority: .userInitiated) {
+                FilterListParser.convertToWebKitJSON(rawText)
+            }.value
+
+            guard let parsed,
                   let encodedJSON = String(data: parsed.data, encoding: .utf8) else {
                 return false
             }
@@ -290,6 +308,7 @@ final class AdBlockEngine {
             try? parsed.data.write(to: cacheFileURL(for: listID), options: [.atomic])
             if let compiled = await compile(identifier: listID, encodedRules: encodedJSON) {
                 compiledCache[listID] = compiled
+                rulesVersion += 1
                 if let freshIdx = filterLists.firstIndex(where: { $0.id == listID }) {
                     filterLists[freshIdx].ruleCount = parsed.ruleCount
                     filterLists[freshIdx].lastUpdated = Date()
@@ -314,6 +333,7 @@ final class AdBlockEngine {
         }
         if let compiled = await compile(identifier: Self.customRulesID, encodedRules: jsonText) {
             compiledCache[Self.customRulesID] = compiled
+            rulesVersion += 1
         }
     }
 

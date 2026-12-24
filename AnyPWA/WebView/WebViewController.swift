@@ -58,6 +58,39 @@ final class WebViewState {
         webView?.evaluateJavaScript("window.__anypwaSetZoom && window.__anypwaSetZoom(\(clamped));", completionHandler: nil)
     }
 
+    func setAudioOnly(_ enabled: Bool) {
+        let flag = enabled ? "true" : "false"
+        webView?.evaluateJavaScript("window.__anypwaSetAudioOnly && window.__anypwaSetAudioOnly(\(flag));", completionHandler: nil)
+    }
+
+    func playMedia() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('play');", completionHandler: nil)
+    }
+
+    func pauseMedia() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('pause');", completionHandler: nil)
+    }
+
+    func togglePlayPause() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('toggle');", completionHandler: nil)
+    }
+
+    func nextTrack() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('next');", completionHandler: nil)
+    }
+
+    func previousTrack() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('prev');", completionHandler: nil)
+    }
+
+    func notifyBackgroundTransition() {
+        webView?.evaluateJavaScript("window.__anypwaOnBackground && window.__anypwaOnBackground();", completionHandler: nil)
+    }
+
+    func resumeAfterInterruption() {
+        webView?.evaluateJavaScript("window.__anypwaMediaControl && window.__anypwaMediaControl('resumeIfWasPlaying');", completionHandler: nil)
+    }
+
     func closePopup() {
         popupWebView?.stopLoading()
         popupWebView?.removeFromSuperview()
@@ -155,7 +188,7 @@ struct PWAWebView: UIViewRepresentable {
 
         controller.addUserScript(
             WKUserScript(
-                source: ScriptLibrary.pwaPolishScript(zoomScale: app.zoomScale),
+                source: ScriptLibrary.pwaPolishScript(zoomScale: app.zoomScale, audioOnlyMode: app.audioOnlyMode),
                 injectionTime: .atDocumentEnd,
                 forMainFrameOnly: true
             )
@@ -319,6 +352,21 @@ struct PWAWebView: UIViewRepresentable {
                         self.parent.state.webView?.scrollView.backgroundColor = color
                     }
                 }
+            case "nowPlaying":
+                let title = body["title"] as? String ?? ""
+                let artist = body["artist"] as? String ?? ""
+                let duration = body["duration"] as? Double ?? 0
+                let elapsed = body["elapsed"] as? Double ?? 0
+                let isPlaying = body["isPlaying"] as? Bool ?? false
+                Task { @MainActor in
+                    AudioSessionManager.shared.updateNowPlaying(
+                        title: title,
+                        artist: artist,
+                        duration: duration,
+                        elapsed: elapsed,
+                        isPlaying: isPlaying
+                    )
+                }
             default:
                 break
             }
@@ -338,6 +386,19 @@ struct PWAWebView: UIViewRepresentable {
 
             let scheme = url.scheme?.lowercased() ?? ""
             if scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob" {
+                // Auto-close OAuth popup once sign-in finishes and redirects back to the main app host
+                if let popup = parent.state.popupWebView, webView === popup,
+                   let targetHost = url.host?.lowercased(),
+                   let appHost = parent.app.normalizedURL?.host?.lowercased(),
+                   targetHost == appHost {
+                    Task { @MainActor in
+                        self.parent.state.closePopup()
+                        self.parent.state.reload()
+                    }
+                    decisionHandler(.cancel)
+                    return
+                }
+
                 // Block known ad redirect domains on top-level navigation
                 if parent.app.adBlockEnabled, let host = url.host?.lowercased() {
                     if Self.blockedRedirectHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {

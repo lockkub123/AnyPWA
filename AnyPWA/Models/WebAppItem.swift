@@ -74,6 +74,7 @@ struct WebAppItem: Identifiable, Codable, Equatable, Hashable {
     var youtubeAdBlockEnabled: Bool
     var sponsorBlockEnabled: Bool
     var backgroundAudioEnabled: Bool
+    var audioOnlyMode: Bool
     var hideBannersEnabled: Bool
     var hideCookieBannersEnabled: Bool
     var isolatedSession: Bool
@@ -93,6 +94,7 @@ struct WebAppItem: Identifiable, Codable, Equatable, Hashable {
         youtubeAdBlockEnabled: Bool = true,
         sponsorBlockEnabled: Bool = true,
         backgroundAudioEnabled: Bool = true,
+        audioOnlyMode: Bool = false,
         hideBannersEnabled: Bool = true,
         hideCookieBannersEnabled: Bool = true,
         isolatedSession: Bool = true,
@@ -111,6 +113,7 @@ struct WebAppItem: Identifiable, Codable, Equatable, Hashable {
         self.youtubeAdBlockEnabled = youtubeAdBlockEnabled
         self.sponsorBlockEnabled = sponsorBlockEnabled
         self.backgroundAudioEnabled = backgroundAudioEnabled
+        self.audioOnlyMode = audioOnlyMode
         self.hideBannersEnabled = hideBannersEnabled
         self.hideCookieBannersEnabled = hideCookieBannersEnabled
         self.isolatedSession = isolatedSession
@@ -169,6 +172,35 @@ struct WebAppItem: Identifiable, Codable, Equatable, Hashable {
         isolatedSession: true,
         zoomScale: 1.0
     )
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, urlString, iconSymbol, customIconData, themeColorHex
+        case userAgentMode, adBlockEnabled, youtubeAdBlockEnabled, sponsorBlockEnabled
+        case backgroundAudioEnabled, audioOnlyMode, hideBannersEnabled, hideCookieBannersEnabled
+        case isolatedSession, zoomScale, createdAt, lastOpenedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        urlString = try c.decode(String.self, forKey: .urlString)
+        iconSymbol = try c.decodeIfPresent(String.self, forKey: .iconSymbol) ?? "globe"
+        customIconData = try c.decodeIfPresent(Data.self, forKey: .customIconData)
+        themeColorHex = try c.decodeIfPresent(String.self, forKey: .themeColorHex) ?? "#FF2D55"
+        userAgentMode = try c.decodeIfPresent(UserAgentMode.self, forKey: .userAgentMode) ?? .mobileSafari
+        adBlockEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockEnabled) ?? true
+        youtubeAdBlockEnabled = try c.decodeIfPresent(Bool.self, forKey: .youtubeAdBlockEnabled) ?? true
+        sponsorBlockEnabled = try c.decodeIfPresent(Bool.self, forKey: .sponsorBlockEnabled) ?? true
+        backgroundAudioEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundAudioEnabled) ?? true
+        audioOnlyMode = try c.decodeIfPresent(Bool.self, forKey: .audioOnlyMode) ?? false
+        hideBannersEnabled = try c.decodeIfPresent(Bool.self, forKey: .hideBannersEnabled) ?? true
+        hideCookieBannersEnabled = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBannersEnabled) ?? true
+        isolatedSession = try c.decodeIfPresent(Bool.self, forKey: .isolatedSession) ?? true
+        zoomScale = try c.decodeIfPresent(Double.self, forKey: .zoomScale) ?? 1.0
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        lastOpenedAt = try c.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+    }
 }
 
 struct WebAppPreset: Identifiable, Hashable {

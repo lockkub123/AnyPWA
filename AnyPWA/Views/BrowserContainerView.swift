@@ -15,6 +15,8 @@ struct BrowserContainerView: View {
     @State private var showEditSheet = false
     @State private var showAdBlockSheet = false
     @State private var configRevision = 0
+    @State private var sleepTimerEndDate: Date?
+    @State private var sleepRemainingSeconds: Int = 0
 
     private var lang: AppLanguage { settings.language }
     private var safeAreaColor: Color { Color(hex: webState.themeColorHex) }
@@ -78,6 +80,28 @@ struct BrowserContainerView: View {
         .preferredColorScheme(safeAreaColor.isLightColor ? .light : .dark)
         .task(id: app.id) {
             await prepareEngine()
+            bindAudioCallbacks()
+        }
+        .task(id: sleepTimerEndDate) {
+            guard let endDate = sleepTimerEndDate else {
+                sleepRemainingSeconds = 0
+                return
+            }
+            while !Task.isCancelled {
+                let remaining = Int(ceil(endDate.timeIntervalSinceNow))
+                if remaining <= 0 {
+                    sleepRemainingSeconds = 0
+                    sleepTimerEndDate = nil
+                    webState.pauseMedia()
+                    break
+                }
+                sleepRemainingSeconds = remaining
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .onDisappear {
+            AudioSessionManager.shared.clearCallbacks()
+            AudioSessionManager.shared.clearNowPlaying()
         }
         .sheet(isPresented: $showQuickMenu) {
             quickMenuSheet
@@ -92,10 +116,12 @@ struct BrowserContainerView: View {
                     let needsReload = updated.configSignature != app.configSignature
                     app = updated
                     store.update(updated)
+                    bindAudioCallbacks()
                     if needsReload {
                         Task { await prepareEngine() }
                     } else {
                         webState.applyZoom(updated.zoomScale)
+                        webState.setAudioOnly(updated.audioOnlyMode)
                     }
                 }
             )
@@ -140,6 +166,44 @@ struct BrowserContainerView: View {
         }
         configRevision += 1
         isReady = true
+    }
+
+    private func bindAudioCallbacks() {
+        let manager = AudioSessionManager.shared
+        let state = webState
+        let bgEnabled = app.backgroundAudioEnabled
+        manager.onPlay = { [weak state] in state?.playMedia() }
+        manager.onPause = { [weak state] in state?.pauseMedia() }
+        manager.onTogglePlayPause = { [weak state] in state?.togglePlayPause() }
+        manager.onNextTrack = { [weak state] in state?.nextTrack() }
+        manager.onPreviousTrack = { [weak state] in state?.previousTrack() }
+        manager.onWillEnterBackground = { [weak state] in
+            if bgEnabled {
+                state?.notifyBackgroundTransition()
+            }
+        }
+        manager.onResumeAfterInterruption = { [weak state] in
+            if bgEnabled {
+                state?.resumeAfterInterruption()
+            }
+        }
+    }
+
+    private func setSleepTimer(minutes: Int?) {
+        if let minutes, minutes > 0 {
+            let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+            sleepRemainingSeconds = minutes * 60
+            sleepTimerEndDate = end
+        } else {
+            sleepTimerEndDate = nil
+            sleepRemainingSeconds = 0
+        }
+    }
+
+    private func formattedCountdown(_ totalSeconds: Int) -> String {
+        let mins = totalSeconds / 60
+        let secs = totalSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
     }
 
     // MARK: - Quick Control Sheet (Zero-Banner Glassmorphic Menu)
@@ -256,7 +320,19 @@ struct BrowserContainerView: View {
                             set: { newVal in
                                 app.backgroundAudioEnabled = newVal
                                 store.update(app)
+                                bindAudioCallbacks()
                                 Task { await prepareEngine() }
+                            }
+                        )
+                    )
+                    Toggle(
+                        L10n.t("โหมดประหยัดแบต (ซ่อนภาพวิดีโอ)", "Audio-Only Battery Saver", lang: lang),
+                        isOn: Binding(
+                            get: { app.audioOnlyMode },
+                            set: { newVal in
+                                app.audioOnlyMode = newVal
+                                store.update(app)
+                                webState.setAudioOnly(newVal)
                             }
                         )
                     )
@@ -271,6 +347,42 @@ struct BrowserContainerView: View {
                             }
                         )
                     )
+                }
+
+                // Sleep Timer
+                Section(L10n.t("ตั้งเวลาปิดเพลงอัตโนมัติ (Sleep Timer)", "Sleep Timer", lang: lang)) {
+                    HStack {
+                        Label(
+                            sleepTimerEndDate == nil
+                                ? L10n.t("ปิดอยู่", "Off", lang: lang)
+                                : L10n.t("จะหยุดเพลงใน \(formattedCountdown(sleepRemainingSeconds))", "Pausing in \(formattedCountdown(sleepRemainingSeconds))", lang: lang),
+                            systemImage: sleepTimerEndDate == nil ? "moon" : "moon.fill"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(sleepTimerEndDate == nil ? Color.secondary : Color.accentColor)
+                        Spacer()
+                        if sleepTimerEndDate != nil {
+                            Button(L10n.t("ยกเลิก", "Cancel", lang: lang)) {
+                                setSleepTimer(minutes: nil)
+                            }
+                            .font(.caption.bold())
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach([15, 30, 45, 60], id: \.self) { mins in
+                            Button {
+                                setSleepTimer(minutes: mins)
+                            } label: {
+                                Text("\(mins)m")
+                                    .font(.caption.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
 
                 // Zoom & User-Agent
@@ -339,6 +451,15 @@ struct BrowserContainerView: View {
                         }
                     } label: {
                         Label(L10n.t("แก้ไขเว็บแอปนี้", "Edit This Web App", lang: lang), systemImage: "slider.horizontal.3")
+                    }
+                    Button(role: .destructive) {
+                        showQuickMenu = false
+                        Task {
+                            await store.clearWebsiteData(for: app)
+                            await prepareEngine()
+                        }
+                    } label: {
+                        Label(L10n.t("ล้างแคชและรีโหลดหน้านี้", "Clear Cache & Reload", lang: lang), systemImage: "trash.slash")
                     }
                 }
 

@@ -24,6 +24,7 @@ struct AddEditWebAppView: View {
     @State private var youtubeAdBlockEnabled = true
     @State private var sponsorBlockEnabled = true
     @State private var backgroundAudioEnabled = true
+    @State private var audioOnlyMode = false
     @State private var hideBannersEnabled = true
     @State private var hideCookieBannersEnabled = true
     @State private var isolatedSession = true
@@ -180,6 +181,7 @@ struct AddEditWebAppView: View {
                     Toggle(L10n.t("ข้ามสปอนเซอร์อัตโนมัติ (SponsorBlock)", "Skip Sponsors (SponsorBlock)", lang: lang), isOn: $sponsorBlockEnabled)
                         .disabled(!adBlockEnabled)
                     Toggle(L10n.t("เล่นเสียงต่อเมื่อปิดจอ / สลับแอป", "Background Audio Playback", lang: lang), isOn: $backgroundAudioEnabled)
+                    Toggle(L10n.t("โหมดประหยัดแบต (ซ่อนภาพวิดีโอ YouTube)", "Audio-Only Battery Saver (Hide Video)", lang: lang), isOn: $audioOnlyMode)
                     Toggle(L10n.t("ซ่อนแบนเนอร์และป๊อปอัปชวนโหลดแอป", "Hide Banners & App Promos", lang: lang), isOn: $hideBannersEnabled)
                     Toggle(L10n.t("ซ่อนแถบขออนุญาตคุกกี้ (GDPR)", "Hide Cookie Consent Banners", lang: lang), isOn: $hideCookieBannersEnabled)
                 }
@@ -252,6 +254,7 @@ struct AddEditWebAppView: View {
             youtubeAdBlockEnabled = item.youtubeAdBlockEnabled
             sponsorBlockEnabled = item.sponsorBlockEnabled
             backgroundAudioEnabled = item.backgroundAudioEnabled
+            audioOnlyMode = item.audioOnlyMode
             hideBannersEnabled = item.hideBannersEnabled
             hideCookieBannersEnabled = item.hideCookieBannersEnabled
             isolatedSession = item.isolatedSession
@@ -302,6 +305,7 @@ struct AddEditWebAppView: View {
             youtubeAdBlockEnabled: youtubeAdBlockEnabled,
             sponsorBlockEnabled: sponsorBlockEnabled,
             backgroundAudioEnabled: backgroundAudioEnabled,
+            audioOnlyMode: audioOnlyMode,
             hideBannersEnabled: hideBannersEnabled,
             hideCookieBannersEnabled: hideCookieBannersEnabled,
             isolatedSession: isolatedSession,

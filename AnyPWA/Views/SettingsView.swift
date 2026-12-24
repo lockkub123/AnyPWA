@@ -131,7 +131,7 @@ struct SettingsView: View {
                     HStack {
                         Text(L10n.t("เวอร์ชัน", "Version", lang: lang))
                         Spacer()
-                        Text("1.0.0")
+                        Text("1.1.0")
                             .foregroundStyle(.secondary)
                     }
                 }

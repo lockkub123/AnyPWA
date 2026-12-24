@@ -43,13 +43,19 @@ struct AnyPWAApp: App {
             .task {
                 if !didPerformInitialLaunch {
                     didPerformInitialLaunch = true
+                    // Always compile/load local cached AdBlock rules BEFORE opening any web app
+                    await adBlockEngine.prepareLocalRules()
                     handlePendingDeepLink()
                     if activeAppID == nil && settings.autoOpenLastApp,
                        let lastID = store.lastOpenedAppID,
                        store.app(with: lastID) != nil {
                         activeAppID = lastID
                     }
-                    await adBlockEngine.prepareOnLaunch(autoUpdateRemote: settings.autoUpdateFiltersOnLaunch)
+                    if settings.autoUpdateFiltersOnLaunch {
+                        Task {
+                            await adBlockEngine.refreshRemoteListsIfStale()
+                        }
+                    }
                 }
             }
             .onOpenURL { url in

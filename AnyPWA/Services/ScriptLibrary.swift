@@ -2,10 +2,10 @@ import Foundation
 
 enum ScriptLibrary {
     /// Advanced YouTube & YouTube Music ad blocker:
-    /// - Deep-prunes ad objects from JSON.parse, fetch responses, XHR, and initial player globals
+    /// - Deep-prunes ad objects from JSON.parse, fetch (json + text), XHR, and initial player globals
     /// - Drops ad-break / telemetry network requests
-    /// - Mutes & fast-forwards any fallback ad that slips through and auto-clicks skip buttons
-    /// - Auto-dismisses YouTube Music Premium upsells, banners, and anti-adblock modals
+    /// - Mutes, accelerates (16x), safely skips fallback ads, and restores user playback rate
+    /// - Programmatically closes ONLY upsell/promo dialogs without hiding normal YTM menu backdrops
     static let youtubeAdBlockScript: String = #"""
     (function() {
       const host = (location.hostname || '').toLowerCase();
@@ -28,6 +28,12 @@ enum ScriptLibrary {
         'adBreakHeartbeatParams',
         'adBreakParams',
         'adInfoRenderer',
+        'adPlacementRenderer',
+        'audioAdRenderer',
+        'instreamVideoAdRenderer',
+        'adBreakServiceRenderer',
+        'linearAdSequenceRenderer',
+        'playerLegacyDesktopWatchAdsRenderer',
         'promotedSparklesWebRenderer',
         'promotedSparklesTextSearchRenderer',
         'promotedVideoRenderer',
@@ -63,6 +69,16 @@ enum ScriptLibrary {
         return false;
       }
 
+      function isPlayerOrFeedEndpoint(url) {
+        if (!url || typeof url !== 'string') return false;
+        return (
+          url.includes('/youtubei/v1/player') ||
+          url.includes('/youtubei/v1/next') ||
+          url.includes('/youtubei/v1/browse') ||
+          url.includes('/youtubei/v1/search')
+        );
+      }
+
       function pruneAds(obj, depth = 0) {
         if (!obj || typeof obj !== 'object' || depth > 14) return obj;
         if (Array.isArray(obj)) {
@@ -71,6 +87,9 @@ enum ScriptLibrary {
             if (item && typeof item === 'object') {
               if (
                 item.adSlotRenderer ||
+                item.adPlacementRenderer ||
+                item.audioAdRenderer ||
+                item.instreamVideoAdRenderer ||
                 item.promotedSparklesWebRenderer ||
                 item.promotedSparklesTextSearchRenderer ||
                 item.compactPromotedItemRenderer ||
@@ -147,11 +166,11 @@ enum ScriptLibrary {
       trapGlobal('ytInitialPlayerResponse');
       trapGlobal('ytInitialData');
 
-      // 3. Hook window.fetch
+      // 3. Hook window.fetch (supports Request objects + both res.json() and res.text())
       const origFetch = window.fetch;
       if (typeof origFetch === 'function') {
         window.fetch = async function(input, init) {
-          const url = typeof input === 'string' ? input : (input?.url || '');
+          const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
           if (shouldBlockUrl(url)) {
             reportBlock(1);
             return new Response('{}', {
@@ -161,11 +180,23 @@ enum ScriptLibrary {
           }
           const res = await origFetch.apply(this, arguments);
           try {
-            if (url.includes('/youtubei/v1/player') || url.includes('/youtubei/v1/next') || url.includes('/youtubei/v1/browse')) {
+            if (isPlayerOrFeedEndpoint(url)) {
               const origJson = res.json.bind(res);
               res.json = async function() {
                 const data = await origJson();
                 return pruneAds(data);
+              };
+              const origText = res.text.bind(res);
+              res.text = async function() {
+                const raw = await origText();
+                try {
+                  if (raw && (raw.includes('adPlacements') || raw.includes('playerAds') || raw.includes('adSlots') || raw.includes('audioAdRenderer'))) {
+                    const parsed = origJSONParse(raw);
+                    pruneAds(parsed);
+                    return JSON.stringify(parsed);
+                  }
+                } catch (_) {}
+                return raw;
               };
             }
           } catch (_) {}
@@ -184,7 +215,7 @@ enum ScriptLibrary {
         return origOpen.apply(this, arguments);
       };
 
-      // 5. Inject CSS to hide Upgrade tab, promos, banners & upsell dialogs
+      // 5. Inject targeted CSS (never hides normal YTM menu/playlist overlay backdrops!)
       function injectStyles() {
         if (document.getElementById('anypwa-yt-style')) return;
         const style = document.createElement('style');
@@ -193,7 +224,6 @@ enum ScriptLibrary {
           ytmusic-mealbar-promo-renderer,
           ytmusic-statement-banner-renderer,
           ytmusic-upsell-dialog-renderer,
-          ytmusic-fullbleed-overlay-renderer,
           ytmusic-background-promo-renderer,
           ytmusic-pivot-bar-item-renderer[tab-id="SPunlimited"],
           ytmusic-guide-entry-renderer a[href*="premium"],
@@ -217,8 +247,6 @@ enum ScriptLibrary {
           #masthead-ad,
           #player-ads,
           .video-ads,
-          tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer),
-          tp-yt-paper-dialog:has(ytmusic-upsell-dialog-renderer),
           ytd-enforcement-message-view-model,
           yt-upsell-dialog-renderer,
           ad-slot-renderer {
@@ -229,17 +257,38 @@ enum ScriptLibrary {
             overflow: hidden !important;
             pointer-events: none !important;
           }
-          tp-yt-iron-overlay-backdrop.opened {
-            opacity: 0 !important;
-            pointer-events: none !important;
-          }
         `;
         (document.head || document.documentElement).appendChild(style);
       }
 
-      // 6. Fallback ad skipper + upsell auto-dismisser
+      // 6. Smooth fallback ad accelerator/skipper + targeted upsell dialog closer
       let savedMutedState = null;
+      let savedPlaybackRate = null;
       let adSkipCounted = false;
+
+      function closeUpsellDialogsOnly() {
+        const upsellSelectors = [
+          'ytmusic-upsell-dialog-renderer',
+          'ytmusic-mealbar-promo-renderer',
+          'ytd-mealbar-promo-renderer',
+          'ytd-enforcement-message-view-model',
+          'yt-upsell-dialog-renderer'
+        ];
+        for (const sel of upsellSelectors) {
+          const nodes = document.querySelectorAll(sel);
+          nodes.forEach((node) => {
+            try {
+              const dismissBtn = node.querySelector('#dismiss-button button, #dismiss-button, .dismiss-button button');
+              if (dismissBtn) dismissBtn.click();
+              const dialog = node.closest('tp-yt-paper-dialog');
+              if (dialog && dialog.opened) {
+                if (typeof dialog.close === 'function') dialog.close();
+                else dialog.removeAttribute('opened');
+              }
+            } catch (_) {}
+          });
+        }
+      }
 
       function tick() {
         injectStyles();
@@ -252,21 +301,27 @@ enum ScriptLibrary {
         const media = document.querySelector('video');
         if (isAdPlaying && media) {
           if (savedMutedState === null) savedMutedState = media.muted;
+          if (savedPlaybackRate === null) savedPlaybackRate = media.playbackRate || 1;
           media.muted = true;
-          if (Number.isFinite(media.duration) && media.duration > 0.2) {
-            media.currentTime = Math.max(0, media.duration - 0.05);
+          try { media.playbackRate = 16; } catch (_) {}
+          if (Number.isFinite(media.duration) && media.duration > 0.3 && media.duration < 180) {
+            media.currentTime = Math.max(0, media.duration - 0.1);
           }
           if (!adSkipCounted) {
             adSkipCounted = true;
             reportBlock(1);
           }
-        } else if (!isAdPlaying && savedMutedState !== null && media) {
-          media.muted = savedMutedState;
+        } else if (!isAdPlaying && (savedMutedState !== null || savedPlaybackRate !== null) && media) {
+          if (savedMutedState !== null) media.muted = savedMutedState;
+          if (savedPlaybackRate !== null) {
+            try { media.playbackRate = savedPlaybackRate; } catch (_) {}
+          }
           savedMutedState = null;
+          savedPlaybackRate = null;
           adSkipCounted = false;
         }
 
-        // Click any skip / dismiss ad buttons
+        // Click any skip / dismiss ad buttons immediately
         const skipSelectors = [
           '.ytp-skip-ad-button',
           '.ytp-ad-skip-button',
@@ -282,13 +337,7 @@ enum ScriptLibrary {
           }
         }
 
-        // Dismiss "No thanks" / upsell dialogs
-        const upsells = document.querySelectorAll(
-          'ytmusic-upsell-dialog-renderer #dismiss-button button, ytmusic-mealbar-promo-renderer #dismiss-button button, ytd-mealbar-promo-renderer #dismiss-button button'
-        );
-        upsells.forEach((btn) => {
-          try { btn.click(); } catch (_) {}
-        });
+        closeUpsellDialogsOnly();
       }
 
       if (document.readyState === 'loading') {
@@ -375,8 +424,11 @@ enum ScriptLibrary {
     })();
     """#
 
-    /// Keeps audio playing smoothly when switching apps or locking the screen,
-    /// and auto-confirms "Are you still listening?" / "Continue watching?" prompts.
+    /// Keeps audio playing smoothly when switching apps or locking the screen:
+    /// - Visibility/pagehide spoofing
+    /// - Involuntary background-pause guard (resumes if WebKit auto-pauses when locking screen)
+    /// - Lock Screen / AirPods media control bridge + Now Playing metadata sync
+    /// - Auto-confirms "Are you still listening?" / "Continue watching?" prompts
     static let backgroundAudioScript: String = #"""
     (function() {
       if (window.__anypwaBgAudioInstalled) return;
@@ -409,7 +461,131 @@ enum ScriptLibrary {
         return origWinAdd.call(this, type, listener, options);
       };
 
-      // Auto-dismiss "Are you still listening?" prompts on YouTube Music / YouTube
+      let bgGuardUntil = 0;
+      let wasPlayingBeforeBg = false;
+      let userExplicitlyPaused = false;
+
+      function getPrimaryMedia() {
+        const list = Array.from(document.querySelectorAll('video, audio'));
+        return list.find((m) => !m.paused && m.readyState > 0) || list.find((m) => m.src || m.currentSrc) || list[0] || null;
+      }
+
+      function attachMediaWatchers(media) {
+        if (!media || media.__anypwaWatched) return;
+        media.__anypwaWatched = true;
+        media.addEventListener('play', () => {
+          userExplicitlyPaused = false;
+          wasPlayingBeforeBg = true;
+        });
+        media.addEventListener('pause', () => {
+          if (Date.now() < bgGuardUntil && wasPlayingBeforeBg && !userExplicitlyPaused) {
+            setTimeout(() => {
+              if (!userExplicitlyPaused && media.paused) {
+                media.play().catch(() => {});
+              }
+            }, 120);
+          }
+        });
+      }
+
+      // Invoked from native Swift on didEnterBackground
+      window.__anypwaOnBackground = function() {
+        const media = getPrimaryMedia();
+        if (media) {
+          attachMediaWatchers(media);
+          wasPlayingBeforeBg = !media.paused;
+          if (wasPlayingBeforeBg) {
+            bgGuardUntil = Date.now() + 2500;
+            setTimeout(() => {
+              if (!userExplicitlyPaused && media.paused) {
+                media.play().catch(() => {});
+              }
+            }, 250);
+          }
+        }
+      };
+
+      // Invoked from native Swift (Lock Screen, AirPods, Sleep Timer, Interruption Resume)
+      window.__anypwaMediaControl = function(cmd) {
+        const media = getPrimaryMedia();
+        if (media) attachMediaWatchers(media);
+
+        if (cmd === 'pause') {
+          userExplicitlyPaused = true;
+          bgGuardUntil = 0;
+          if (media && !media.paused) media.pause();
+          return;
+        }
+        if (cmd === 'play') {
+          userExplicitlyPaused = false;
+          if (media) media.play().catch(() => {});
+          return;
+        }
+        if (cmd === 'resumeIfWasPlaying') {
+          if (wasPlayingBeforeBg && !userExplicitlyPaused && media && media.paused) {
+            media.play().catch(() => {});
+          }
+          return;
+        }
+        if (cmd === 'toggle') {
+          if (media) {
+            if (media.paused) {
+              userExplicitlyPaused = false;
+              media.play().catch(() => {});
+            } else {
+              userExplicitlyPaused = true;
+              media.pause();
+            }
+          }
+          return;
+        }
+        if (cmd === 'next') {
+          const btn = document.querySelector('.next-button, ytmusic-player-bar .next-button, .ytp-next-button');
+          if (btn) btn.click();
+          return;
+        }
+        if (cmd === 'prev') {
+          const btn = document.querySelector('.previous-button, ytmusic-player-bar .previous-button, .ytp-prev-button');
+          if (btn) btn.click();
+          return;
+        }
+      };
+
+      // Sync Now Playing metadata back to native MPNowPlayingInfoCenter
+      function reportNowPlaying() {
+        try {
+          const media = getPrimaryMedia();
+          if (!media) return;
+          attachMediaWatchers(media);
+
+          let title = '';
+          let artist = '';
+          if (navigator.mediaSession && navigator.mediaSession.metadata) {
+            title = navigator.mediaSession.metadata.title || '';
+            artist = navigator.mediaSession.metadata.artist || '';
+          }
+          if (!title) {
+            const tEl = document.querySelector('ytmusic-player-bar .title, .ytmusic-player-bar .title');
+            if (tEl) title = (tEl.textContent || '').trim();
+          }
+          if (!artist) {
+            const aEl = document.querySelector('ytmusic-player-bar .byline, .ytmusic-player-bar .byline');
+            if (aEl) artist = (aEl.textContent || '').trim();
+          }
+          if (!title) title = (document.title || '').replace(/\s*-\s*YouTube Music$/i, '').trim();
+
+          window.webkit?.messageHandlers?.anypwa?.postMessage({
+            type: 'nowPlaying',
+            title: title,
+            artist: artist,
+            duration: Number.isFinite(media.duration) ? media.duration : 0,
+            elapsed: Number.isFinite(media.currentTime) ? media.currentTime : 0,
+            isPlaying: !media.paused
+          });
+        } catch (_) {}
+      }
+
+      // Auto-dismiss "Are you still listening?" prompts & sync Now Playing metadata
       setInterval(() => {
         try {
           const confirmSelectors = [
@@ -424,12 +600,14 @@ enum ScriptLibrary {
               btn.click();
             }
           }
+          reportNowPlaying();
         } catch (_) {}
-      }, 2500);
+      }, 2000);
     })();
     """#
 
-    /// Blocks popups/popunders (while permitting OAuth login popups) and hides banners/cookie walls.
+    /// Smart popup blocker: allows OAuth popups & same-origin links, blocks cross-origin ad popunders,
+    /// and hides banners / cookie consent walls.
     static func bannerAndPopupBlockerScript(hideBanners: Bool, hideCookies: Bool) -> String {
         let bannerFlag = hideBanners ? "true" : "false"
         let cookieFlag = hideCookies ? "true" : "false"
@@ -450,12 +628,24 @@ enum ScriptLibrary {
 
           const origOpen = window.open;
           window.open = function(url, name, specs) {
-            const s = String(url || '').toLowerCase();
-            if (!s) return null;
-            const isOAuth = ALLOWED_OAUTH.some((tok) => s.includes(tok));
-            if (isOAuth) {
+            const raw = String(url || '').trim();
+            if (!raw) return null;
+            const lower = raw.toLowerCase();
+
+            // Always allow OAuth login popups
+            if (ALLOWED_OAUTH.some((tok) => lower.includes(tok))) {
               return origOpen.apply(this, arguments);
             }
+
+            // Allow same-origin / relative links (open cleanly in current view instead of breaking general sites)
+            try {
+              const resolved = new URL(raw, location.href);
+              if (resolved.origin === location.origin) {
+                location.href = resolved.href;
+                return window;
+              }
+            } catch (_) {}
+
             try {
               window.webkit?.messageHandlers?.anypwa?.postMessage({ type: 'adBlocked', count: 1 });
             } catch (_) {}
@@ -508,10 +698,15 @@ enum ScriptLibrary {
         """
     }
 
-    /// Reports page theme-color back to native Swift so iOS safe areas match seamlessly,
-    /// and applies per-app zoom scale cleanly.
-    static func pwaPolishScript(zoomScale: Double) -> String {
+    /// iPhone PWA polish:
+    /// - Ensures viewport-fit=cover so env(safe-area-inset-bottom) works properly
+    /// - Responsive iPhone layout & Home-Bar safe-area padding for music.youtube.com
+    /// - Prevents iOS input auto-zoom
+    /// - Live Audio-Only / Battery Saver toggle (keeps <video> audio decoding alive while hiding video surface)
+    /// - Syncs page theme-color back to native iOS status bar & safe areas
+    static func pwaPolishScript(zoomScale: Double, audioOnlyMode: Bool) -> String {
         let clamped = max(0.75, min(1.5, zoomScale))
+        let audioOnlyFlag = audioOnlyMode ? "true" : "false"
         return """
         (function() {
           function applyZoom(scale) {
@@ -521,6 +716,94 @@ enum ScriptLibrary {
           }
           window.__anypwaSetZoom = applyZoom;
           applyZoom(\(clamped));
+
+          // Ensure viewport-fit=cover for notched / Dynamic Island iPhones
+          try {
+            let vp = document.querySelector('meta[name="viewport"]');
+            if (vp) {
+              const content = vp.getAttribute('content') || '';
+              if (!content.includes('viewport-fit=cover')) {
+                vp.setAttribute('content', content + (content ? ', ' : '') + 'viewport-fit=cover');
+              }
+            }
+          } catch (_) {}
+
+          // Audio-only battery saver mode (uses opacity 0.01 instead of display:none so WebKit keeps audio alive!)
+          function applyAudioOnly(enabled) {
+            try {
+              let style = document.getElementById('anypwa-audio-only-style');
+              if (!enabled) {
+                if (style) style.remove();
+                return;
+              }
+              if (!style) {
+                style = document.createElement('style');
+                style.id = 'anypwa-audio-only-style';
+                (document.head || document.documentElement).appendChild(style);
+              }
+              style.textContent = `
+                #song-video video,
+                .html5-video-player video {
+                  opacity: 0.01 !important;
+                  pointer-events: none !important;
+                }
+                #song-image {
+                  display: flex !important;
+                  opacity: 1 !important;
+                  visibility: visible !important;
+                }
+              `;
+            } catch (_) {}
+          }
+          window.__anypwaSetAudioOnly = applyAudioOnly;
+          applyAudioOnly(\(audioOnlyFlag));
+
+          // Responsive iPhone & Safe-Area Home Bar polish for YouTube Music
+          function applyYTMMobilePolish() {
+            const host = (location.hostname || '').toLowerCase();
+            if (!host.includes('music.youtube.com')) return;
+            if (document.getElementById('anypwa-ytm-mobile-style')) return;
+            const style = document.createElement('style');
+            style.id = 'anypwa-ytm-mobile-style';
+            style.textContent = `
+              /* Prevent iOS input focus zoom */
+              input, textarea {
+                font-size: 16px !important;
+              }
+              /* Hide desktop cast icon & upgrade clutter */
+              ytmusic-cast-button,
+              .cast-button {
+                display: none !important;
+              }
+              /* Lift bottom player bar cleanly above iPhone Home Bar */
+              ytmusic-player-bar,
+              #player-bar-background {
+                padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+                box-sizing: content-box !important;
+                background-color: #030303 !important;
+              }
+              @media (max-width: 768px) {
+                html, body {
+                  overflow-x: hidden !important;
+                  max-width: 100vw !important;
+                }
+                ytmusic-player-bar .left-controls {
+                  gap: 2px !important;
+                }
+                ytmusic-player-bar .middle-controls {
+                  max-width: 58vw !important;
+                }
+                ytmusic-player-bar .right-controls-buttons {
+                  gap: 2px !important;
+                }
+                ytmusic-app-layout {
+                  --ytmusic-player-bar-height: 72px;
+                }
+              }
+            `;
+            (document.head || document.documentElement).appendChild(style);
+          }
+          applyYTMMobilePolish();
 
           function rgbToHex(color) {
             if (!color) return null;
