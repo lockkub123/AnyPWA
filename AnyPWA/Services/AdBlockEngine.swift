@@ -8,6 +8,8 @@ final class AdBlockEngine {
     static let shared = AdBlockEngine()
 
     private static let customRulesID = "anypwa-custom-domain-rules"
+    private static let parserVersionKey = "anypwa.filters.parserVersion"
+    private static let currentParserVersion = 2
 
     var filterLists: [AdBlockFilterList] = []
     var customBlockedDomains: [String] = []
@@ -79,9 +81,26 @@ final class AdBlockEngine {
     }
 
     func prepareLocalRules() async {
+        await invalidateStaleFilterCacheIfNeeded()
         await compileBuiltInRules()
         await loadCachedRemoteRules()
         await compileCustomDomainRules()
+    }
+
+    private func invalidateStaleFilterCacheIfNeeded() async {
+        let savedVersion = UserDefaults.standard.integer(forKey: Self.parserVersionKey)
+        guard savedVersion < Self.currentParserVersion else { return }
+
+        for i in filterLists.indices where !filterLists[i].isBuiltIn {
+            let id = filterLists[i].id
+            compiledCache.removeValue(forKey: id)
+            try? FileManager.default.removeItem(at: cacheFileURL(for: id))
+            await removeRuleList(identifier: id)
+            filterLists[i].lastUpdated = nil
+            filterLists[i].ruleCount = 0
+        }
+        saveState()
+        UserDefaults.standard.set(Self.currentParserVersion, forKey: Self.parserVersionKey)
     }
 
     func refreshRemoteListsIfStale() async {
@@ -339,6 +358,14 @@ final class AdBlockEngine {
 
     private func cacheFileURL(for id: String) -> URL {
         cacheDir.appendingPathComponent("\(id).json")
+    }
+
+    private func removeRuleList(identifier: String) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            WKContentRuleListStore.default().removeContentRuleList(forIdentifier: identifier) { _ in
+                continuation.resume()
+            }
+        }
     }
 
     private func lookupRuleList(identifier: String) async -> WKContentRuleList? {

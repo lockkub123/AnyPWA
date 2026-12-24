@@ -224,7 +224,6 @@ enum ScriptLibrary {
           ytmusic-mealbar-promo-renderer,
           ytmusic-statement-banner-renderer,
           ytmusic-upsell-dialog-renderer,
-          ytmusic-background-promo-renderer,
           ytmusic-pivot-bar-item-renderer[tab-id="SPunlimited"],
           ytmusic-guide-entry-renderer a[href*="premium"],
           ytd-ad-slot-renderer,
@@ -711,7 +710,7 @@ enum ScriptLibrary {
         (function() {
           function applyZoom(scale) {
             try {
-              document.documentElement.style.zoom = String(scale);
+              document.documentElement.style.zoom = Math.abs(scale - 1.0) < 0.01 ? '' : String(scale);
             } catch (_) {}
           }
           window.__anypwaSetZoom = applyZoom;
@@ -758,7 +757,7 @@ enum ScriptLibrary {
           window.__anypwaSetAudioOnly = applyAudioOnly;
           applyAudioOnly(\(audioOnlyFlag));
 
-          // Responsive iPhone & Safe-Area Home Bar polish for YouTube Music
+          // Safe minimal iPhone polish for YouTube Music (never overrides html/body overflow or player-bar geometry)
           function applyYTMMobilePolish() {
             const host = (location.hostname || '').toLowerCase();
             if (!host.includes('music.youtube.com')) return;
@@ -770,35 +769,10 @@ enum ScriptLibrary {
               input, textarea {
                 font-size: 16px !important;
               }
-              /* Hide desktop cast icon & upgrade clutter */
+              /* Hide desktop cast button */
               ytmusic-cast-button,
               .cast-button {
                 display: none !important;
-              }
-              /* Lift bottom player bar cleanly above iPhone Home Bar */
-              ytmusic-player-bar,
-              #player-bar-background {
-                padding-bottom: env(safe-area-inset-bottom, 0px) !important;
-                box-sizing: content-box !important;
-                background-color: #030303 !important;
-              }
-              @media (max-width: 768px) {
-                html, body {
-                  overflow-x: hidden !important;
-                  max-width: 100vw !important;
-                }
-                ytmusic-player-bar .left-controls {
-                  gap: 2px !important;
-                }
-                ytmusic-player-bar .middle-controls {
-                  max-width: 58vw !important;
-                }
-                ytmusic-player-bar .right-controls-buttons {
-                  gap: 2px !important;
-                }
-                ytmusic-app-layout {
-                  --ytmusic-player-bar-height: 72px;
-                }
               }
             `;
             (document.head || document.documentElement).appendChild(style);

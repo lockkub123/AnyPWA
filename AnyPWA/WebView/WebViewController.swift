@@ -208,7 +208,7 @@ struct PWAWebView: UIViewRepresentable {
         let bg = UIColor(hexString: initialHex)
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.keyboardDismissMode = .interactive
 
         // 3-finger tap opens menu even when floating pill is completely hidden

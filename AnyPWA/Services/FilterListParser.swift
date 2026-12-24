@@ -22,14 +22,19 @@ enum FilterListParser {
                 continue
             }
 
+            // Skip AdGuard scriptlets, extended CSS, and $path-scoped rules unsupported by WebKit
+            if line.contains("#%#") || line.contains("#@$#") || line.contains("#$?") ||
+                line.contains("#@#") || line.contains("#?#") || line.contains("#$#") ||
+                line.hasPrefix("[$") {
+                continue
+            }
+
             // Cosmetic rule: ##selector or domain1,domain2##selector
             if let hashRange = line.range(of: "##") {
-                if line.contains("#@#") || line.contains("#?#") || line.contains("#$#") {
-                    continue
-                }
                 let domainPart = String(line[..<hashRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                 let selector = String(line[hashRange.upperBound...]).trimmingCharacters(in: .whitespaces)
                 guard !selector.isEmpty, selector.count <= 200, isASCII(selector) else { continue }
+                if selector.contains("{") || selector.contains("}") { continue }
                 if unsupportedCosmeticTokens.contains(where: { selector.contains($0) }) { continue }
 
                 var trigger: [String: Any] = ["url-filter": ".*"]
@@ -39,6 +44,9 @@ enum FilterListParser {
                         trigger["if-domain"] = parsed.include
                     } else if !parsed.exclude.isEmpty {
                         trigger["unless-domain"] = parsed.exclude
+                    } else {
+                        // CRITICAL: Never leak a domain-scoped cosmetic rule as a global rule!
+                        continue
                     }
                 }
                 let key = "css|\(domainPart)|\(selector)"
@@ -104,7 +112,7 @@ enum FilterListParser {
 
             var trigger: [String: Any] = ["url-filter": urlFilter]
             if !optionsPart.isEmpty {
-                applyOptions(optionsPart, to: &trigger)
+                guard applyOptions(optionsPart, to: &trigger) else { continue }
             }
 
             let actionType = isException ? "ignore-previous-rules" : "block"
@@ -246,10 +254,11 @@ enum FilterListParser {
         return (inc, exc)
     }
 
-    private static func applyOptions(_ rawOptions: String, to trigger: inout [String: Any]) {
+    private static func applyOptions(_ rawOptions: String, to trigger: inout [String: Any]) -> Bool {
         var resourceTypes: [String] = []
         var ifDomains: [String] = []
         var unlessDomains: [String] = []
+        var hadDomainOption = false
         var thirdParty: Bool? = nil
 
         for part in rawOptions.split(separator: ",") {
@@ -275,6 +284,7 @@ enum FilterListParser {
                 resourceTypes.append("media")
             default:
                 if opt.hasPrefix("domain=") {
+                    hadDomainOption = true
                     let doms = opt.dropFirst(7).split(separator: "|")
                     for d in doms {
                         let ds = String(d)
@@ -288,6 +298,11 @@ enum FilterListParser {
             }
         }
 
+        // Never leak a domain-scoped network rule as a global block if its domain(s) couldn't be parsed
+        if hadDomainOption && ifDomains.isEmpty && unlessDomains.isEmpty {
+            return false
+        }
+
         if let tp = thirdParty {
             trigger["load-type"] = [tp ? "third-party" : "first-party"]
         }
@@ -299,6 +314,7 @@ enum FilterListParser {
         } else if !unlessDomains.isEmpty {
             trigger["unless-domain"] = Array(Set(unlessDomains))
         }
+        return true
     }
 
     private static func isASCII(_ s: String) -> Bool {

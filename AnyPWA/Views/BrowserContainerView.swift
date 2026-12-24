@@ -38,7 +38,7 @@ struct BrowserContainerView: View {
                     }
                 )
                 .id("\(app.configSignature)#\(configRevision)")
-                .ignoresSafeArea(edges: .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 14) {
                     WebAppIconView(
